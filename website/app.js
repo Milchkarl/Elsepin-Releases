@@ -23,7 +23,29 @@
     if (event.key === 'Escape' && menu?.getAttribute('aria-expanded') === 'true') closeMenu(true);
   });
   document.addEventListener('pointerdown', () => document.documentElement.classList.remove('keyboard-input'), {passive:true});
-  matchMedia('(min-width: 761px)').addEventListener('change', () => closeMenu());
+  matchMedia('(min-width: 761px)').addEventListener('change', event => {
+    if (event.matches) closeMenu();
+  });
+
+  // The native disclosure remains usable with JavaScript disabled.
+  function closePhoto(viewer, restoreFocus) {
+    viewer.open = false;
+    if (restoreFocus) viewer.querySelector('summary').focus({preventScroll:true});
+  }
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    const viewer = document.querySelector('.photo-viewer[open]');
+    if (viewer) closePhoto(viewer, viewer.contains(document.activeElement));
+  });
+  document.addEventListener('click', event => {
+    const viewer = document.querySelector('.photo-viewer[open]');
+    if (viewer && !viewer.contains(event.target)) closePhoto(viewer, false);
+  });
+  document.querySelectorAll('.photo-viewer').forEach(viewer => {
+    viewer.addEventListener('toggle', () => {
+      if (viewer.open) viewer.querySelector('.photo-scroll').scrollTop = 0;
+    });
+  });
 
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const feedback = new Map();
@@ -36,63 +58,21 @@
     feedback.set(element, animation);
     animation.onfinish = () => feedback.delete(element);
   }
-  // Ordinary page scrolling drives the map; no scroll interception or idle loop.
-  const story = $('experience');
-  const mapWrap = document.querySelector('.story-map-wrap');
-  const storyDot = document.querySelector('.story-dot');
-  const heroMap = document.querySelector('.hero-map-image');
-  const storySteps = [...document.querySelectorAll('.story-step')];
-  const states = [
-    ['A place to begin', 'Search. Select. Make it yours.'],
-    ['A route at your pace', 'A stop here. A different speed there.'],
-    ['Worth keeping', 'Save your route. Come back anytime.']
-  ];
-  let frame = 0;
-  let storyVisible = false;
-  let heroVisible = true;
-  function updateScroll() {
-    frame = 0;
-    if (document.hidden || reducedMotion.matches) return;
-    if (heroVisible && heroMap) {
-      heroMap.style.transform = `translate3d(0,${Math.min(scrollY * .12, 100)}px,0) scale(1.13) rotate(-4deg)`;
-    }
-    if (storyVisible && story) {
-      const rect = story.getBoundingClientRect();
-      const progress = Math.max(0, Math.min(1, -rect.top / Math.max(1, rect.height - innerHeight)));
-      mapWrap.style.transform = `translate3d(${-progress * 10}%,${progress * 7}%,0) scale(${1.15 - progress * .1})`;
-      storyDot.style.transform = `translate3d(${progress * 180}px,${progress < .5 ? progress * 120 : 60}px,0)`;
-      const index = storySteps.reduce((closest, step, i) => Math.abs(step.getBoundingClientRect().top) < Math.abs(storySteps[closest].getBoundingClientRect().top) ? i : closest, 0);
-      if (story.dataset.step !== String(index)) {
-        story.dataset.step = String(index);
-        $('story-state').textContent = states[index][0];
-        $('story-detail').textContent = states[index][1];
-        document.querySelector('.story-count').textContent = `0${index+1} / 03`;
-      }
-    }
-  }
-  function requestScroll() { if (!frame && !reducedMotion.matches && !document.hidden && (heroVisible || storyVisible)) frame = requestAnimationFrame(updateScroll); }
-  if (story) {
-    const observer = new IntersectionObserver(entries => {
-      for (const entry of entries) {
-        if (entry.target === story) storyVisible = entry.isIntersecting;
-        else heroVisible = entry.isIntersecting;
-      }
-      requestScroll();
+  const atlas = $('route-atlas');
+  if (atlas && window.ElsepinGlass) {
+    window.ElsepinGlass.create(atlas, {
+      background: 'city-map.svg',
+      rimWidth: 23,
+      bend: 4,
+      dispersion: 0.24,
+      zoom: 1
     });
-    observer.observe(story); observer.observe(document.querySelector('.hero'));
-    addEventListener('scroll', requestScroll, {passive:true});
-    addEventListener('resize', requestScroll, {passive:true});
-    document.addEventListener('visibilitychange', requestScroll);
   }
   reducedMotion.addEventListener('change', () => {
     if (reducedMotion.matches) {
-      cancelAnimationFrame(frame); frame = 0;
       feedback.forEach(animation => animation.cancel());
       feedback.clear();
-      if (heroMap) heroMap.style.transform = '';
-      if (mapWrap) mapWrap.style.transform = '';
-      if (storyDot) storyDot.style.transform = '';
-    } else requestScroll();
+    }
   });
 
   // One live studio moves into the native dialog, preserving state and IDs.
@@ -155,17 +135,84 @@
   }
   const announce = message => { $('preview-announcement').textContent = message; };
 
+  // Displace the actual backdrop at the curved rim, leaving DOM text and icons sharp.
+  const optics = new Map();
+  const reducedTransparency = matchMedia('(prefers-reduced-transparency: reduce), (forced-colors: active)');
+  const svgNS = 'http://www.w3.org/2000/svg';
+
+  function refreshStudioOptics() {
+    if (!$('phone').classList.contains('glass') || reducedTransparency.matches) return;
+    for (const panel of document.querySelectorAll('#phone .studio-material')) {
+      const width = panel.offsetWidth, height = panel.offsetHeight;
+      if (!width || !height) continue;
+      const radius = Math.min(parseFloat(getComputedStyle(panel).borderTopLeftRadius), width / 2, height / 2);
+      const key = [width, height, radius].join('/');
+      let lens = optics.get(panel);
+      if (lens?.key === key) continue;
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) continue;
+      const field = ctx.createImageData(width, height);
+      const rim = Math.min(10, radius, height / 4);
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const dx = x + 0.5 - width / 2, dy = y + 0.5 - height / 2;
+          const qx = Math.abs(dx) - width / 2 + radius, qy = Math.abs(dy) - height / 2 + radius;
+          const cx = Math.max(qx, 0), cy = Math.max(qy, 0), length = Math.hypot(cx, cy);
+          const depth = radius - length - Math.min(Math.max(qx, qy), 0);
+          const t = Math.max(0, Math.min(1, depth / rim));
+          const bend = 1 - Math.sqrt(1 - (1 - t) ** 2);
+          const nx = length ? cx / length : Number(qx > qy), ny = length ? cy / length : Number(qy >= qx);
+          const i = (y * width + x) * 4;
+          field.data[i] = 128 - 127 * bend * Math.sign(dx) * nx;
+          field.data[i + 1] = 128 - 127 * bend * Math.sign(dy) * ny;
+          field.data[i + 3] = 255;
+        }
+      }
+      ctx.putImageData(field, 0, 0);
+      if (!lens) {
+        const filter = document.createElementNS(svgNS, 'filter');
+        filter.id = 'studio-lens-' + optics.size;
+        filter.setAttribute('color-interpolation-filters', 'sRGB');
+        for (const [name, value] of Object.entries({x:'0%', y:'0%', width:'100%', height:'100%'})) filter.setAttribute(name, value);
+        const map = document.createElementNS(svgNS, 'feImage');
+        map.setAttribute('result', 'field');
+        map.setAttribute('preserveAspectRatio', 'none');
+        const bend = document.createElementNS(svgNS, 'feDisplacementMap');
+        for (const [name, value] of Object.entries({in:'SourceGraphic', in2:'field', xChannelSelector:'R', yChannelSelector:'G'})) bend.setAttribute(name, value);
+        filter.append(map, bend);
+        $('studio-optics').append(filter);
+        panel.style.setProperty('--studio-lens', 'url(#' + filter.id + ')');
+        panel.dataset.optics = '';
+        lens = {map, bend};
+        optics.set(panel, lens);
+      }
+      lens.map.setAttribute('href', canvas.toDataURL('image/png'));
+      lens.bend.setAttribute('scale', String(rim * 3.4));
+      lens.key = key;
+    }
+  }
+  if (window.ResizeObserver) {
+    const observer = new ResizeObserver(refreshStudioOptics);
+    document.querySelectorAll('#phone .studio-material').forEach(panel => observer.observe(panel));
+  }
+  reducedTransparency.addEventListener('change', refreshStudioOptics);
+
   function paint(event) {
     const theme = catalog.themes.find(item => item.id === selectedTheme);
     const deviceMode = $('mode').value === 'system' ? (deviceDark.matches ? 'dark' : 'light') : $('mode').value;
     const mode = theme.mode === 'system' ? deviceMode : theme.mode;
     const palette = theme[mode];
     Object.entries(palette).forEach(([key,value]) => $('phone').style.setProperty('--'+key,value));
-    $('phone').style.setProperty('--road', `color-mix(in srgb, ${palette.muted} 22%, ${palette.surface})`);
-    $('phone').style.setProperty('--park', `color-mix(in srgb, ${palette.accent} 9%, ${palette.surface})`);
-    $('phone').style.setProperty('--water', `color-mix(in srgb, ${palette.accent} 16%, ${palette.canvas})`);
+    $('phone').style.setProperty('--road', `color-mix(in srgb, ${palette.muted} 25%, ${palette.surface})`);
+    $('phone').style.setProperty('--park', mode === 'dark' ? '#294640' : '#b8d6ba');
+    $('phone').style.setProperty('--water', mode === 'dark' ? '#27495e' : '#8ccae2');
     $('phone').style.colorScheme = mode;
+    $('phone').dataset.appearance = mode;
     $('phone').classList.toggle('glass', $('surface').value === 'glass');
+    refreshStudioOptics();
     $('theme-name').textContent = theme.title;
     $('theme-detail').textContent = theme.detail;
     $('settings-theme').textContent = theme.title + ' · ' + ($('surface').value === 'glass' ? 'Glass' : 'Solid');
@@ -191,10 +238,23 @@
     if (event) announce(icon.title + ' icon selected.');
     settle($('preview-icon'), event);
   }
+  function showCollection(collection) {
+    for (const button of document.querySelectorAll('#phone [data-collection]')) {
+      button.setAttribute('aria-pressed', String(button.dataset.collection === collection));
+    }
+    for (const row of document.querySelectorAll('#phone [data-item]')) {
+      row.hidden = collection === 'favorites' ? !row.hasAttribute('data-favorite') : row.dataset.item !== collection;
+    }
+  }
+  for (const button of document.querySelectorAll('#phone [data-collection]')) {
+    button.disabled = false;
+    button.addEventListener('click', () => showCollection(button.dataset.collection));
+  }
   function chooseScreen(screen, event) {
     document.querySelectorAll('.phone-screen').forEach(panel => { panel.hidden = panel.id !== 'screen-' + screen; });
     document.querySelectorAll('.phone-tabs button').forEach(button => button.setAttribute('aria-pressed',String(button.dataset.screen === screen)));
     $('phone').dataset.screen = screen;
+    refreshStudioOptics();
     if (event) announce(screen[0].toUpperCase() + screen.slice(1) + ' illustration.');
     settle($('screen-' + screen), event);
   }
@@ -241,7 +301,7 @@
   $('reset-preview').addEventListener('click', event => {
     feedback.forEach(animation => animation.cancel()); feedback.clear();
     selectedTheme = catalog.defaults.theme; $('mode').value = 'system'; $('surface').value = catalog.defaults.material;
-    selectPlace('waterfront'); chooseIcon(catalog.defaults.icon); chooseScreen('map'); paint(event);
+    showCollection('favorites'); selectPlace('waterfront'); chooseIcon(catalog.defaults.icon); chooseScreen('map'); paint(event);
     announce('Preview reset to Bloom, solid surfaces, Prism Jumpgate, and the Map screen. No real location changed.');
   });
   chooseIcon(selectedIcon); selectPlace('waterfront'); paint();
